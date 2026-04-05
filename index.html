@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+    <meta charset="UTF-8">
+    <title>Laboratorium Elektrowni Wodnej - Ekspert</title>
+    <style>
+        body { font-family: 'Segoe UI', sans-serif; background: #eceff1; display: flex; flex-direction: column; align-items: center; margin: 10px; }
+        .main-layout { display: flex; gap: 15px; background: #fff; padding: 20px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.1); }
+        canvas { border-radius: 4px; border: 1px solid #cfd8dc; }
+        .dashboard { width: 340px; display: flex; flex-direction: column; gap: 12px; }
+        .control-group { background: #f8f9fa; padding: 10px; border-radius: 8px; border-left: 4px solid #2196f3; }
+        .label-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 5px; }
+        label { font-size: 11px; font-weight: bold; color: #546e7a; text-transform: uppercase; }
+        .val-badge { background: #2196f3; color: white; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 12px; }
+        .demand-badge { background: #ff9800; color: white; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 12px; }
+        input[type=range] { width: 100%; margin: 0; cursor: pointer; }
+        .stats { background: #263238; color: #fff; padding: 12px; border-radius: 8px; font-size: 14px; line-height: 1.6; }
+        .stats strong { color: #4caf50; font-family: monospace; font-size: 1.2em; }
+        #pauseBtn { cursor: pointer; border: none; padding: 12px; border-radius: 5px; font-weight: bold; color: white; background: #4caf50; width: 100%; transition: 0.2s; }
+        #pauseBtn.paused { background: #f44336; }
+        h2 { margin: 10px 0; color: #263238; }
+    </style>
+</head>
+<body>
+
+    <h2>Zaawansowana Analiza Pracy Elektrowni</h2>
+
+    <div class="main-layout">
+        <canvas id="damCanvas" width="550" height="450"></canvas>
+        <div class="dashboard">
+            <button id="pauseBtn">⏸ PAUZA</button>
+            <div class="control-group">
+                <div class="label-row"><label>🌊 Dopływ rzeki</label><span id="inflowVal" class="val-badge">40%</span></div>
+                <input type="range" id="inflowRate" min="0" max="100" value="40" oninput="updateLabel('inflow', this.value)">
+            </div>
+            <div class="control-group">
+                <div class="label-row"><label>⚙️ Otwarcie turbiny</label><span id="turbineVal" class="val-badge">30%</span></div>
+                <input type="range" id="turbineRate" min="0" max="100" value="30" oninput="updateLabel('turbine', this.value)">
+            </div>
+            <div class="control-group">
+                <div class="label-row"><label>🚿 Upust denny</label><span id="spillwayVal" class="val-badge">0%</span></div>
+                <input type="range" id="spillwayRate" min="0" max="100" value="0" oninput="updateLabel('spillway', this.value)">
+            </div>
+            <div class="control-group" style="border-left-color: #ff9800;">
+                <div class="label-row"><label>🏘️ Zapotrzebowanie sieci</label><span id="demandVal" class="demand-badge">1000 kW</span></div>
+                <input type="range" id="demandRate" min="0" max="2000" value="1000" step="100" oninput="document.getElementById('demandVal').innerText = this.value + ' kW'">
+            </div>
+            <div class="stats">
+                Moc: <strong id="powerVal">0</strong> kW<br>
+                Stan: <span id="powerStatus" style="font-weight:bold;">BALANS OK</span><br>
+                Poziom: <strong id="levelVal">0</strong>%
+                <div id="statusMsg" style="font-size: 11px; color: #b0bec5; border-top: 1px solid #444; margin-top: 8px; padding-top: 5px;">System OK</div>
+            </div>
+            <canvas id="chartCanvas" width="340" height="120"></canvas>
+        </div>
+    </div>
+
+<script>
+const canvas = document.getElementById('damCanvas');
+const ctx = canvas.getContext('2d');
+const chartCanvas = document.getElementById('chartCanvas');
+const chartCtx = chartCanvas.getContext('2d');
+const pauseBtn = document.getElementById('pauseBtn');
+
+let isPaused = false, waterLevelY = 220, turbineAngle = 0, frameCounter = 0;
+let powerHistory = new Array(100).fill(0);
+const damX = 200, turbineY = 380, spillwayY = 320;
+
+function updateLabel(id, val) { document.getElementById(id + 'Val').innerText = val + '%'; }
+
+pauseBtn.onclick = () => {
+    isPaused = !isPaused;
+    pauseBtn.innerText = isPaused ? "▶ WZNÓW" : "⏸ PAUZA";
+    pauseBtn.className = isPaused ? 'paused' : '';
+};
+
+function draw() {
+    const inflow = parseFloat(document.getElementById('inflowRate').value) / 60;
+    const turbineSet = parseFloat(document.getElementById('turbineRate').value) / 60;
+    // Upust denny jest teraz 1.5x wydajniejszy od turbiny
+    const spillSet = (parseFloat(document.getElementById('spillwayRate').value) * 1.5) / 60;
+    const demand = parseFloat(document.getElementById('demandRate').value);
+
+    if (!isPaused) {
+        frameCounter++;
+        const canTurbine = waterLevelY < turbineY - 10;
+        const actualTurbine = canTurbine ? turbineSet : 0;
+        const actualSpill = (waterLevelY < spillwayY) ? spillSet : 0;
+
+        waterLevelY -= (inflow - actualTurbine - actualSpill) * 0.4;
+        waterLevelY = Math.max(60, Math.min(445, waterLevelY));
+        
+        const head = Math.max(0, turbineY - waterLevelY);
+        const currentPower = Math.round(head * actualTurbine * 8);
+
+        // Logika Balansu Mocy
+        const statusEl = document.getElementById('powerStatus');
+        if (currentPower > demand + 100) { statusEl.innerText = "NADPRODUKCJA!"; statusEl.style.color = "#ffeb3b"; }
+        else if (currentPower < demand - 100) { statusEl.innerText = "NIEDOBÓR MOCY!"; statusEl.style.color = "#f44336"; }
+        else { statusEl.innerText = "BALANS OK"; statusEl.style.color = "#4caf50"; }
+
+        if (frameCounter % 10 === 0) { powerHistory.push(currentPower); powerHistory.shift(); }
+        turbineAngle += head * 0.001 * actualTurbine;
+
+        document.getElementById('powerVal').innerText = currentPower;
+        document.getElementById('levelVal').innerText = Math.max(0, Math.round(((450-waterLevelY)/390)*100));
+        document.getElementById('statusMsg').innerText = (waterLevelY < 65) ? "PRZELEW GÓRNY!" : (canTurbine ? "Praca normalna" : "NISKI STAN WODY");
+    }
+
+    // --- RENDERING ---
+    ctx.fillStyle = "#e1f5fe"; ctx.fillRect(0,0,550,450);
+    ctx.fillStyle = "#0288d1"; ctx.fillRect(0, waterLevelY, damX, 450-waterLevelY);
+    ctx.fillStyle = "#90a4ae"; ctx.beginPath(); ctx.moveTo(damX-20, 450); ctx.lineTo(damX, 50); ctx.lineTo(damX+50, 50); ctx.lineTo(damX+120, 450); ctx.fill();
+    ctx.fillStyle = "#263238"; ctx.fillRect(damX-5, spillwayY, 65, 12);
+
+    if (waterLevelY < spillwayY && document.getElementById('spillwayRate').value > 0) {
+        ctx.fillStyle = "rgba(2, 136, 209, 0.7)";
+        const pressure = (spillwayY - waterLevelY) * 0.35;
+        for(let i=0; i<12; i++) { ctx.beginPath(); ctx.arc(damX+60+(i*pressure*0.4), spillwayY+6+(i*i*0.25), 5, 0, 7); ctx.fill(); }
+    }
+
+    ctx.fillStyle = "#546e7a"; ctx.fillRect(damX+100, turbineY-45, 80, 85); 
+    ctx.fillStyle = "#b0bec5"; ctx.fillRect(damX+105, turbineY-35, 70, 30);
+    ctx.strokeStyle = "#d84315"; ctx.lineWidth = 2; ctx.beginPath();
+    for(let i=0;i<5;i++) { ctx.moveTo(damX+110+i*15, turbineY-35); ctx.lineTo(damX+110+i*15, turbineY-5); }
+    ctx.stroke();
+
+    ctx.fillStyle = "#37474f"; ctx.fillRect(damX+160, turbineY-55, 10, 10);
+    ctx.strokeStyle = "#333"; ctx.lineWidth = 1.5; ctx.beginPath();
+    ctx.moveTo(damX+165, turbineY-55); ctx.bezierCurveTo(damX+250, turbineY-80, 500, 20, 550, 50);
+    ctx.moveTo(damX+170, turbineY-55); ctx.bezierCurveTo(damX+255, turbineY-75, 505, 25, 550, 60); ctx.stroke();
+
+    ctx.fillStyle = "#37474f"; ctx.fillRect(damX, turbineY, 100, 20);
+    ctx.save(); ctx.translate(damX+100, turbineY+10); ctx.rotate(turbineAngle);
+    ctx.fillStyle = "#263238"; for(let i=0; i<4; i++) { ctx.rotate(Math.PI/2); ctx.fillRect(-3, -15, 6, 30); } ctx.restore();
+
+    if (waterLevelY < turbineY - 10 && document.getElementById('turbineRate').value > 0) { 
+        ctx.fillStyle = "rgba(2, 136, 209, 0.5)"; ctx.fillRect(damX+100, turbineY+40, 150, 15); 
+    }
+
+    chartCtx.clearRect(0,0,340,120);
+    [500, 1000, 1500].forEach(val => {
+        let y = 120 - (val/2000*120);
+        chartCtx.strokeStyle = "#eee"; chartCtx.beginPath(); chartCtx.moveTo(0, y); chartCtx.lineTo(340, y); chartCtx.stroke();
+        chartCtx.fillStyle = "#90a4ae"; chartCtx.fillText(val + " kW", 5, y - 3);
+    });
+    // Linia zapotrzebowania na wykresie
+    let dy = 120 - (demand/2000*120);
+    chartCtx.strokeStyle = "rgba(255, 152, 0, 0.5)"; chartCtx.setLineDash([5, 5]);
+    chartCtx.beginPath(); chartCtx.moveTo(0, dy); chartCtx.lineTo(340, dy); chartCtx.stroke();
+    chartCtx.setLineDash([]);
+
+    chartCtx.strokeStyle = "#4caf50"; chartCtx.lineWidth = 2; chartCtx.beginPath();
+    for(let i=0; i<100; i++) { let x = i*3.4; let y = 120 - (powerHistory[i]/2000*120); if(i===0) chartCtx.moveTo(x,y); else chartCtx.lineTo(x,y); }
+    chartCtx.stroke();
+
+    requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>
